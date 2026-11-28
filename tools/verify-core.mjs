@@ -605,6 +605,12 @@ console.log('\n=== T7. UI：畫面流程（src/ui/screens.js）===');
     `state=${game.state}`);
   ok('T7-5 分數足夠時沒有品項被 disabled', !shopHTML.includes('pointer-events:none'), shopHTML.match(/disabled/g)?.length + ' 個 disabled');
 
+  game.score = 400;
+  screens.openShop();
+  ok('T7-5a 購買後在 SHOP 狀態原地刷新商店會更新分數與狀態',
+    game.state === STATES.SHOP && doc.getElementById('overlay').innerHTML.includes('分數: 400'));
+  game.score = 500;
+
   game.score = 50; game.playerStats.pierce = true;      // 買不起 + 已擁有穿甲
   screens.closeShop(); screens.openShop();
   const poorHTML = doc.getElementById('overlay').innerHTML;
@@ -879,6 +885,47 @@ console.log('\n=== Y. 靜態掃描：寫了卻沒有讀取的欄位 ===');
     entries: CODEX_ENTRIES, skins: SKINS, achievements: ACHIEVEMENTS });
   broken.recordKill('ork_normal');
   ok('P6 壞存檔／存不了也不會丟例外', broken.entryKills('ork_normal') === 1);
+}
+
+// ── U：物件池／網格／工具函式（src/core/pool.js & src/core/utils.js）──
+{
+  console.log('\n=== U. 物件池／網格／工具（src/core/pool.js & utils.js）===');
+  const { Pool, SpatialGrid } = await import('../src/core/pool.js');
+  const { shuffleWithRng, compact, distSq, rectsOverlap, clampPosWithPrecision } = await import('../src/core/utils.js');
+  const { makeRng } = await import('../src/core/rng.js');
+
+  const pool = new Pool(() => ({ id: 0, alive: false }), (o) => { o.alive = true; }, 2, 3);
+  const a = pool.acquire(); a.id = 1;
+  const b = pool.acquire(); b.id = 2;
+  const c = pool.acquire(); c.id = 3;
+  b.alive = false;
+  pool.sweep();
+  ok('U1 Pool acquire/sweep/peak 正確回收與計數',
+    pool.active.length === 2 && pool._peakActive === 3 && pool.active.map((x) => x.id).join(',') === '1,3');
+  pool.clear();
+  ok('U2 Pool clear 清空 active 並歸還物件', pool.active.length === 0);
+
+  const grid = new SpatialGrid(100, 100, 25);
+  const e1 = { x: 10, y: 10, alive: true };
+  const e2 = { x: 80, y: 80, alive: true };
+  const e3 = { x: 15, y: 15, alive: false };
+  grid.insert(e1); grid.insert(e2); grid.insert(e3);
+  const out = [];
+  grid.queryRect(0, 0, 30, 30, out);
+  ok('U3 SpatialGrid queryRect 只回傳該區域的存活實體', out.length === 1 && out[0] === e1);
+
+  const arr = [1, 2, 3, 4, 5];
+  shuffleWithRng(arr, makeRng(42));
+  ok('U4 shuffleWithRng 保留所有元素且確定性洗牌', arr.length === 5 && [1, 2, 3, 4, 5].every((n) => arr.includes(n)));
+
+  const items = [{ alive: true, v: 1 }, { alive: false, v: 2 }, { alive: true, v: 3 }];
+  compact(items);
+  ok('U5 compact 原地壓縮存活元素', items.length === 2 && items[0].v === 1 && items[1].v === 3);
+  ok('U6 distSq/rectsOverlap/clampPosWithPrecision 數學正確',
+    distSq({ x: 0, y: 0 }, { x: 3, y: 4 }) === 25 &&
+    rectsOverlap(0, 0, 10, 10, 5, 5, 10, 10) &&
+    !rectsOverlap(0, 0, 10, 10, 10, 10, 10, 10) &&
+    clampPosWithPrecision(1.3, 0.5) === 1.5);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

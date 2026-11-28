@@ -39,8 +39,8 @@ export function makeScreens({ doc, getGame, states, tables, hooks }) {
 
   function openShop() {
     const game = getGame();
-    if (game.state !== states.PLAYING) return;
-    game.state = states.SHOP;
+    if (game.state !== states.PLAYING && game.state !== states.SHOP) return;
+    if (game.state !== states.SHOP) game.state = states.SHOP;
   
     const ov = doc.getElementById('overlay');
     ov.classList.remove('hidden');
@@ -50,10 +50,13 @@ export function makeScreens({ doc, getGame, states, tables, hooks }) {
       <p style="color:#ffd700;margin-bottom:15px;">分數: ${game.score}</p>
       <div class="shop-grid">`;
   
+    const currentWp = tables.weapons && game.playerStats.weapon ? tables.weapons[game.playerStats.weapon] : null;
+    const weaponMaxed = Boolean(tables.weapons && (!currentWp || !currentWp.next));
+
     for (const item of tables.shopItems) {
       const price = hooks.getShopPrice(item.price);
       const canAfford = game.score >= price;
-      const disabled = !canAfford || (item.type === 'pierce' && game.playerStats.pierce);
+      const disabled = !canAfford || (item.type === 'pierce' && game.playerStats.pierce) || (item.type === 'weapon' && weaponMaxed);
       const btnClass = disabled ? 'shop-item disabled' : 'shop-item';
       shopHTML += `
         <div class="${btnClass}" data-id="${item.id}" ${disabled ? 'style="opacity:0.4;pointer-events:none;"' : ''}>

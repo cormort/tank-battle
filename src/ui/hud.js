@@ -33,8 +33,9 @@ export function makeHud({ els, getGame, fx, tables, config }) {
       chips.push(`<span class="power-chip" style="background:#330033;border-color:#ff00ff">P${getGame().playerStats.passives.length}</span>`);
     }
     if (getGame().playerStats.activeSkill) {
-      const cdPct = Math.floor((fx.left('skill') / 30) * 100);
       const skillDef = tables.activeSkills.find((s) => s.id === getGame().playerStats.activeSkill);
+      const maxCd = (skillDef && skillDef.cooldown) || 30;
+      const cdPct = Math.floor((fx.left('skill') / maxCd) * 100);
       const keyLabel = skillDef && skillDef.key ? skillDef.key.replace('Key', '') : 'Q';
       chips.push(`<span class="power-chip" style="background:#003300;border-color:#00ff00">[${keyLabel}]${getGame().playerStats.activeSkill}${cdPct > 0 ? '(' + cdPct + ')' : ''}</span>`);
     }

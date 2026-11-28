@@ -410,6 +410,11 @@ import { makeCodexScreen } from './src/ui/codex.js';
 import { makeEffectRenderer } from './src/render/effects.js';
 import { makeHud } from './src/ui/hud.js';
 import { makeScreens } from './src/ui/screens.js';
+import { Pool, SpatialGrid } from './src/core/pool.js';
+import { shuffleWithRng, compact, distSq, rectsOverlap, clampPosWithPrecision } from './src/core/utils.js';
+import { makePerfMonitor } from './src/game/perf.js';
+import { buildTankSprite, makeTankArtRenderer } from './src/render/tank-sprite.js';
+import { makeCameraAndMinimap } from './src/render/camera.js';
 
 // 可重現亂數：整局的隨機都走這一個產生器，?seed=N 可指定（replay 測試靠這個）。
 // 原本 59 處直接呼叫 rnd()，任何一處都會讓兩次執行分岔、無法回放。
@@ -557,84 +562,12 @@ const Music = makeMusic(Sound, {
 });
 
 // ==================== 性能監測系統 ====================
-const Perf = {
-  enabled: false,
-  frameStart: 0,
-  frameTimes: new Float64Array(60),
-  frameTimeIdx: 0,
-  frameTimeCount: 0,
-  fpsTimer: 0,
-  fps: 60,
-  collisionChecks: 0,
-
-  // 量「整幀」（update + render）而不是只看 update：舊版把 begin/end 放在固定時間步長的
-  // while 迴圈內，一幀跑多次 update 時數字會互相覆蓋，而且完全沒有量到 render。
-  beginFrame() {
-    if (!this.enabled) return;
-    this.frameStart = performance.now();
-    this.collisionChecks = 0;
-    this.updatesThisFrame = 0;
-  },
-
-  begin() {
-    this.updatesThisFrame = (this.updatesThisFrame || 0) + 1;
-  },
-
-  end() {
-    if (!this.enabled) return;
-    const dt = performance.now() - this.frameStart;
-    this.frameTimes[this.frameTimeIdx] = dt;
-    this.frameTimeIdx = (this.frameTimeIdx + 1) % 60;
-    if (this.frameTimeCount < 60) this.frameTimeCount++;
-  },
-
-  _els: null,
-  updateUI() {
-    if (!this.enabled || G.frameCount % 15 !== 0) return;
-    // 元素快取 + 只在值真的變了才寫 DOM：舊版每次 flush 都 5 次 getElementById 且無條件賦值
-    // （開著 F3 時這 4Hz 的成本剛好疊在被量測的對象上）。
-    if (!this._els) {
-      this._els = {
-        fps: document.getElementById('perfFPS'), frame: document.getElementById('perfFrame'),
-        enemies: document.getElementById('perfEnemies'), bullets: document.getElementById('perfBullets'),
-        particles: document.getElementById('perfParticles'), collisions: document.getElementById('perfCollisions'),
-        peak: document.getElementById('perfPeak'),
-      };
-    }
-    const set = (el, value) => { if (el && el.textContent !== String(value)) el.textContent = value; };
-
-    let avgFrame = 0;
-    if (this.frameTimeCount > 0) {
-      for (let i = 0; i < this.frameTimeCount; i++) avgFrame += this.frameTimes[i];
-      avgFrame /= this.frameTimeCount;
-    }
-    const fps = avgFrame > 0 ? Math.min(60, Math.round(1000 / avgFrame)) : 60;
-
-    const fpsEl = this._els.fps, frameEl = this._els.frame;
-    set(fpsEl, fps);
-    // 不再用 Math.min(60, ...) 蓋掉真實掉幀：低於 60 就照實顯示
-    const fpsClass = fps < 30 ? 'bad' : fps < 50 ? 'warn' : '';
-    if (fpsEl && fpsEl.className !== fpsClass) fpsEl.className = fpsClass;
-
-    set(frameEl, avgFrame.toFixed(1) + ' ms');
-    const frameClass = avgFrame > 20 ? 'bad' : avgFrame > 12 ? 'warn' : '';
-    if (frameEl && frameEl.className !== frameClass) frameEl.className = frameClass;
-
-    set(this._els.enemies, G.enemies.length);
-    set(this._els.bullets, bulletsPool.active.length);
-    set(this._els.particles, particlesPool.active.length);
-    set(this._els.collisions, this.collisionChecks);
-    // 池峰值：Pool 早就在記錄 _peakActive 卻從來沒顯示，調 BULLET_MAX / POOL_SIZE 只能靠猜
-    if (this._els.peak) {
-      set(this._els.peak, `${Math.max(bulletsPool._peakActive, particlesPool._peakActive)}`);
-    }
-  },
-
-  toggle() {
-    this.enabled = !this.enabled;
-    document.getElementById('perfMonitor').classList.toggle('show', this.enabled);
-  }
-};
+const Perf = makePerfMonitor({
+  doc: document,
+  getGame: () => G,
+  getBulletsPool: () => bulletsPool,
+  getParticlesPool: () => particlesPool,
+});
 
 // ==================== 分支武器流派系統 ====================
 // 四條武器路線，每條 4 級。玩家可選擇不同流派。
@@ -648,30 +581,8 @@ const STATE = STATES;
 
 // 特殊敵人類別查詢加速
 
-// Fisher-Yates 洗牌
-function shuffle(arr) {
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = (rnd() * (i + 1)) | 0;
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
-// 陣列原地壓縮（移除 !alive 的元素）
-function compact(arr, aliveKey = 'alive') {
-  let w = 0;
-  for (let i = 0; i < arr.length; i++) {
-    if (arr[i][aliveKey]) { if (w !== i) arr[w] = arr[i]; w++; }
-  }
-  arr.length = w;
-  return arr;
-}
-
-// 距離平方（取代 Math.hypot 進行中）
-function distSq(a, b) {
-  const dx = a.x - b.x, dy = a.y - b.y;
-  return dx * dx + dy * dy;
-}
+// Fisher-Yates 洗牌（實作在 src/core/utils.js）
+function shuffle(arr) { return shuffleWithRng(arr, rnd); }
 
 // 被動技能池
 
@@ -864,11 +775,13 @@ const WeaponManager = {
   bombStrike(strike) {
     spawnExplosion(strike.x, strike.y, 'big');
     triggerShake(3, 4);
+    if (strike.playSound) Sound.bigExplode();
+    const radiusSq = strike.radiusSq || BOMBARD_RADIUS_SQ;
     for (let i = 0; i < G.enemies.length; i++) {
       const e = G.enemies[i];
       if (!e.alive) continue;
       _burstPoint.x = strike.x; _burstPoint.y = strike.y;
-      if (distSq(_burstPoint, e) > BOMBARD_RADIUS_SQ) continue;
+      if (distSq(_burstPoint, e) > radiusSq) continue;
       _burstBullet.x = e.x + e.size / 2;
       _burstBullet.y = e.y + e.size / 2;
       _burstBullet.power = strike.power;
@@ -1121,43 +1034,15 @@ function applyUpgrade(opt) {
 // ==================== 被動技能效果系統 ====================
 function applyPassiveEffects(target, source, effectType) {
   const ps = G.playerStats;
-  // 回傳值從來沒有被任何呼叫端使用（兩個呼叫點都丟棄），各 case 的效果直接作用在狀態上。
-  // 保留 triggered 會變成「寫了卻沒有讀取」的死欄位（見 verify-core 的 Y 組掃描）。
-  const effect = { damageMult: 1 };
-
   for (const passiveId of ps.passives) {
-    const passive = PASSIVE_SKILLS.find(p => p.id === passiveId);
-    if (!passive) continue;
-
-    switch (passiveId) {
-      case 'HEAT':
-        if (effectType === 'shoot') {
-          ps.heatStacks = Math.min(ps.heatStacks + 1, 20);
-        }
-        break;
-      case 'RAGE':
-        if (effectType === 'damage_dealt' && source) {
-          effect.damageMult *= source.hp < source.maxHp * 0.5 ? 2 : (source.hp < source.maxHp * 0.75 ? 1.5 : 1);
-        }
-        break;
-      case 'WEAKEN':
-        if (effectType === 'boss_damage' && target && target.type === 'BOSS') {
-          effect.damageMult *= 1.5;
-        }
-        break;
-      case 'CHAIN':
-        if (effectType === 'bullet_hit' && target) {
-          spawnChainBullet(source.x, source.y, target);
-        }
-        break;
-      case 'OVERCHARGE':
-        if (effectType === 'laser_kill' && target) {
-          chainLightning(target.x, target.y, target);
-        }
-        break;
+    if (passiveId === 'HEAT' && effectType === 'shoot') {
+      ps.heatStacks = Math.min(ps.heatStacks + 1, 20);
+    } else if (passiveId === 'CHAIN' && effectType === 'bullet_hit' && target) {
+      spawnChainBullet(source.x, source.y, target);
+    } else if (passiveId === 'OVERCHARGE' && effectType === 'laser_kill' && target) {
+      chainLightning(target.x, target.y, target);
     }
   }
-  return effect;
 }
 
 function getHeatStacksMultiplier() {
@@ -1169,10 +1054,6 @@ function applyPassiveTick() {
   if (ps.passives.includes('HEAT') && ps.heatStacks > 0) {
     ps.heatStacks = Math.max(0, ps.heatStacks - 0.5);
   }
-  // 被動技能：再生（每秒回血）
-  if (ps.passives.includes('REGEN')) {
-    ps.hp = Math.min(ps.maxHp, ps.hp + 0.02);
-  }
   // 被動技能：核融合引擎（移動時對周圍敵人造成持續灼燒傷害）
   if (ps.passives.includes('NUCLEAR') && G.player && G.player.alive && G.player.moving) {
     const nucRangeSq = (TILE * 2) ** 2;
@@ -1180,14 +1061,7 @@ function applyPassiveTick() {
       if (e.alive && distSq(e, G.player) < nucRangeSq) {
         e.hp -= 0.05;
         if (e.hp <= 0) {
-          e.alive = false;
-          spawnExplosion(e.x + e.size/2, e.y + e.size/2, e.type === 'BOSS' ? 'big' : 'tank');
-          Sound.explode();
-          if (G.aliveEnemies > 0) G.aliveEnemies--;
-          progress.recordKill(tankArtKey(e));
-          const pts = e.type === 'BOSS' ? 1000 : 100;
-          G.score += pts;
-          addScorePopup(e.x, e.y, `+${pts}`);
+          onEnemyKilled(e, { byLaser: false });
         }
       }
     }
@@ -1242,42 +1116,34 @@ function empPulse() {
 function dashPlayer() {
   if (!G.player || !G.player.alive) return;
   const dir = G.player.aimDir;
-  const nx = G.player.x + DX[dir] * 100;
-  const ny = G.player.y + DY[dir] * 100;
-  G.player.x = Math.max(0, Math.min(W - TILE, nx));
-  G.player.y = Math.max(0, Math.min(H - TILE, ny));
+  const size = G.player.size;
+  const maxX = W - 1 - size;
+  const maxY = H - 1 - size;
+  let bestX = G.player.x;
+  let bestY = G.player.y;
+  for (let dist = 4; dist <= 100; dist += 4) {
+    const tx = Math.max(1, Math.min(maxX, clampPos(G.player.x + DX[dir] * dist)));
+    const ty = Math.max(1, Math.min(maxY, clampPos(G.player.y + DY[dir] * dist)));
+    if (checkTileCollision(tx, ty, size)) break;
+    bestX = tx;
+    bestY = ty;
+  }
+  G.player.x = bestX;
+  G.player.y = bestY;
   fx.set('invul', 10);
   spawnExplosion(G.player.x, G.player.y, 'shield');
 }
 
 function callAirStrike() {
-  const currentLevel = G.level;
   for (let i = 0; i < 12; i++) {
-    const x = rnd() * W;
-    const y = rnd() * H;
-    setTimeout(() => {
-      if (G.level !== currentLevel || G.state !== STATE.PLAYING) return;
-      spawnExplosion(x, y, 'big');
-      triggerShake(3, 4);
-      Sound.bigExplode();
-      for (let j = 0; j < G.enemies.length; j++) {
-        const e = G.enemies[j];
-        if (e && e.alive) {
-          const dx = e.x - x, dy = e.y - y;
-          const dist = Math.hypot(dx, dy);
-          if (dist < 40) {
-            e.hp -= 3;
-            addScorePopup(e.x, e.y, '-3');
-            if (e.hp <= 0) { 
-              e.alive = false; 
-              G.score += e.type === 'BOSS' ? 500 : 50; 
-              if (G.aliveEnemies > 0) G.aliveEnemies--;
-              progress.recordKill(tankArtKey(e));
-            }
-          }
-        }
-      }
-    }, i * 100);
+    WeaponManager.bombardQueue.push({
+      x: rnd() * W,
+      y: rnd() * H,
+      delay: 1 + i * 6,
+      power: 3,
+      radiusSq: 40 * 40,
+      playSound: true,
+    });
   }
 }
 
@@ -1419,11 +1285,12 @@ function spawnBullet(x, y, dir, isPlayer, pierce = false, power = 1) {
 
 function spawnChainBullet(x, y, target) {
   let nearest = null;
-  let minDist = 80;
+  let minDistSq = 80 * 80;
   for (const e of G.enemies) {
     if (e.alive && e !== target) {
-      const d = Math.hypot(e.x - x, e.y - y);
-      if (d < minDist) { minDist = d; nearest = e; }
+      const dx = e.x - x, dy = e.y - y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < minDistSq) { minDistSq = d2; nearest = e; }
     }
   }
   if (nearest) {
@@ -1432,7 +1299,7 @@ function spawnChainBullet(x, y, target) {
     b.dir = DOWN;
     const dx = nearest.x - target.x;
     const dy = nearest.y - target.y;
-    const len = Math.hypot(dx, dy) || 1;
+    const len = Math.sqrt(dx * dx + dy * dy) || 1;
     b.vx = dx / len; b.vy = dy / len;
     b.speed = 8;
     b.isPlayer = true;
@@ -1448,12 +1315,12 @@ function spawnChainBullet(x, y, target) {
 function chainLightning(x, y, source) {
   for (let i = 0; i < 3; i++) {
     let nearest = null;
-    let minDist = 120;
-    const exclude = source ? [source] : [];
+    let minDistSq = 120 * 120;
     for (const e of G.enemies) {
-      if (e.alive && !exclude.includes(e) && e !== source) {
-        const d = Math.hypot(e.x - x, e.y - y);
-        if (d < minDist) { minDist = d; nearest = e; }
+      if (e.alive && e !== source) {
+        const dx = e.x - x, dy = e.y - y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < minDistSq) { minDistSq = d2; nearest = e; }
       }
     }
     if (!nearest) break;
@@ -1462,7 +1329,7 @@ function chainLightning(x, y, source) {
     b.dir = DOWN;
     const dx = nearest.x - x;
     const dy = nearest.y - y;
-    const len = Math.hypot(dx, dy) || 1;
+    const len = Math.sqrt(dx * dx + dy * dy) || 1;
     b.vx = dx / len; b.vy = dy / len;
     b.speed = 10;
     b.isPlayer = true;
@@ -1477,42 +1344,7 @@ function chainLightning(x, y, source) {
   }
 }
 
-// ==================== 物件池 ====================
-class Pool {
-  constructor(factory, reset, initial, maxSize) {
-    this._factory = factory; this._reset = reset;
-    this._pool = []; this.active = [];
-    this._maxSize = maxSize || initial * 3;
-    this._peakActive = 0;
-    for (let i = 0; i < initial; i++) this._pool.push(factory());
-  }
-  acquire() {
-    const obj = this._pool.length > 0 ? this._pool.pop() : this._factory();
-    this._reset(obj); 
-    this.active.push(obj);
-    if (this.active.length > this._peakActive) this._peakActive = this.active.length;
-    return obj;
-  }
-  release(obj) { 
-    if (this._pool.length < this._maxSize) this._pool.push(obj); 
-  }
-  sweep() {
-    let writeIdx = 0;
-    for (let i = 0; i < this.active.length; i++) {
-      if (this.active[i].alive) {
-        if (writeIdx !== i) this.active[writeIdx] = this.active[i];
-        writeIdx++;
-      } else {
-        this.release(this.active[i]);
-      }
-    }
-    this.active.length = writeIdx;
-  }
-  clear() { 
-    for (const obj of this.active) this.release(obj); 
-    this.active.length = 0; 
-  }
-}
+// ==================== 物件池與空間分割網格（實作在 src/core/pool.js）====================
 
 const particlesPool = new Pool(
   () => ({ type:'', x:0, y:0, vx:0, vy:0, life:0, maxLife:0, size:0, color:'#fff', alive:false }),
@@ -1540,48 +1372,6 @@ const bulletsPool = new Pool(
   CONFIG.POOL.BULLET_INITIAL,
   CONFIG.POOL.BULLET_MAX
 );
-
-// ==================== 空間分割網格 ====================
-class SpatialGrid {
-  constructor(w, h, cellSize) {
-    this.cellSize = cellSize;
-    this.cols = Math.ceil(w / cellSize);
-    this.rows = Math.ceil(h / cellSize);
-    this.cells = [];
-    for (let i = 0; i < this.cols * this.rows; i++) this.cells.push([]);
-  }
-  
-  _idx(cx, cy) { return cy * this.cols + cx; }
-  
-  clear() {
-    for (let i = 0; i < this.cells.length; i++) this.cells[i].length = 0;
-  }
-  
-  insert(entity) {
-    if (!entity.alive) return;
-    const cx = (entity.x / this.cellSize) | 0;
-    const cy = (entity.y / this.cellSize) | 0;
-    if (cx >= 0 && cx < this.cols && cy >= 0 && cy < this.rows) {
-      this.cells[this._idx(cx, cy)].push(entity);
-    }
-  }
-  
-  queryRect(x, y, w, h, out) {
-    out.length = 0;
-    const cx1 = Math.max(0, (x / this.cellSize) | 0);
-    const cy1 = Math.max(0, (y / this.cellSize) | 0);
-    const cx2 = Math.min(this.cols - 1, ((x + w) / this.cellSize) | 0);
-    const cy2 = Math.min(this.rows - 1, ((y + h) / this.cellSize) | 0);
-    
-    for (let cy = cy1; cy <= cy2; cy++) {
-      for (let cx = cx1; cx <= cx2; cx++) {
-        const cell = this.cells[this._idx(cx, cy)];
-        for (let i = 0; i < cell.length; i++) out.push(cell[i]);
-      }
-    }
-    return out;
-  }
-}
 
 const spatialGrid = new SpatialGrid(W, H, CONFIG.GRID.CELL_SIZE);
 const _queryBuf = [];
@@ -1709,12 +1499,8 @@ function breakTile(c, r) {
 }
 
 // ==================== 共用工具 ====================
-function rectsOverlap(x1,y1,w1,h1, x2,y2,w2,h2) { 
-  return x1<x2+w2 && x1+w1>x2 && y1<y2+h2 && y1+h1>y2; 
-}
-
-function clampPos(v) { 
-  return Math.round(v / CONFIG.GAMEPLAY.POSITION_PRECISION) * CONFIG.GAMEPLAY.POSITION_PRECISION; 
+function clampPos(v) {
+  return clampPosWithPrecision(v, CONFIG.GAMEPLAY.POSITION_PRECISION);
 }
 
 function triggerShake(f, i) { G.shakeTimer = f; G.shakeIntensity = i; }
@@ -1757,7 +1543,7 @@ class Tank {
     this.aiChangeTimer = rnd() * 50; 
     this.aiDir = dir;
     this.lastDist = Infinity;
-    this.visualIdx = _tankVisualCounter++;
+    this.visualIdx = nextVisualIdx();
     this.applyTypeStats();
   }
 
@@ -1996,168 +1782,13 @@ class Tank {
   }
 }
 
-// ==================== 坦克 Sprite 離屏快取 ====================
-// 本體（履帶/車身/砲塔/砲管/BOSS 標記）靜態預渲染，僅按 型別|方向|相位|尺寸 快取。
-// 動態層（elite 特效、HP bar、護盾、受擊閃爍）仍每幀繪製，保持原有視覺。
+// ==================== 坦克 Sprite 離屏快取與外觀（實作在 src/render/tank-sprite.js）====================
 const _tankSpriteCache = new Map();
-
-// 敵方勢力（純外觀）：每關一個勢力輪替，四種角色（一般／快速／重裝／自爆）各有自己的造型。
-// 用關卡決定而不是亂數 → 不動到模擬用的 rnd()，replay checksum 不受影響。
-const ENEMY_FACTIONS = ['chaos', 'ork', 'aeldari', 'tyranid', 'necron'];
-// gaga-survivor 的角色：特殊敵人各一個；部分勢力的一般敵人每 3 隻有 1 隻是步兵（純外觀）
-const SPECIAL_ART = { SNIPER: 'gaga_sniper', ENGINEER: 'gaga_engineer', INTERFERER: 'gaga_interferer', GUARD: 'gaga_guard', MINELAYER: 'gaga_minelayer' };
-const FACTION_INFANTRY = { chaos: ['gaga_poxwalker'], ork: ['gaga_ork_boy'], tyranid: ['gaga_genestealer', 'gaga_hormagaunt', 'gaga_termagant'] };
-let _tankVisualCounter = 0;   // 只給外觀用（輪流挑步兵造型），不進 checksum、不用 rnd()
-/** gaga 的角色是直立的側視圖：不跟著方向旋轉（轉 180° 會倒立）。 */
-function isUprightArt(t) {
-  return !t.isPlayer && (!!SPECIAL_ART[t.type] || (t.type === 'NORMAL' && t.visualIdx % 3 === 2 && !!FACTION_INFANTRY[enemyFaction()]));
-}
-function enemyFaction() {
-  // 輪替跳過 BOSS 關：5 個勢力 × 每 5 關一王，不跳的話某個勢力永遠只出現在 BOSS／VS 關
-  const lvl = Math.max(1, G.level | 0);
-  const n = lvl - Math.floor(lvl / CONFIG.GAMEPLAY.BOSS_LEVEL_INTERVAL);
-  return ENEMY_FACTIONS[(n - 1) % ENEMY_FACTIONS.length];
-}
-/** 這輛坦克畫哪張素材（也是圖鑑 id：擊殺時用它計數）。 */
-function tankArtKey(t) {
-  if (t.isPlayer) return progress.skin();
-  if (t.type === 'BOSS') return 'boss_' + String(t.bossType || 'SIEGE').toLowerCase();
-  if (SPECIAL_ART[t.type]) return SPECIAL_ART[t.type];
-  const faction = enemyFaction();
-  if (isUprightArt(t)) {
-    const list = FACTION_INFANTRY[faction];
-    return list[((t.visualIdx / 3) | 0) % list.length];
-  }
-  const role = (t.type === 'FAST' || t.type === 'HEAVY' || t.type === 'SUICIDE') ? t.type.toLowerCase() : 'normal';
-  return (faction + '_' + role) in WH40K_ART_DATA ? faction + '_' + role : 'tank_' + role;   // 該勢力缺圖就用通用造型
-}
-function tankArt(t) {
-  return art(tankArtKey(t)) || (t.isPlayer ? art('tank_player') : art('tank_normal'));
-}
-
-function buildTankSprite(type, aimDir, phase, s) {
-  const cv = document.createElement('canvas');
-  cv.width = Math.ceil(s) + 1;
-  cv.height = Math.ceil(s) + 1;
-  const c2 = cv.getContext('2d');
-
-  let colMain, colDark, colLight;
-  if (type === 'PLAYER') {
-    colMain = '#d4a72c';  colLight = '#fce560';  colDark = '#7a5a14';
-  } else if (type === 'FAST') {
-    colMain = '#dcdce8';  colLight = '#ffffff';  colDark = '#6a6a78';
-  } else if (type === 'HEAVY') {
-    colMain = '#5a8acc';  colLight = '#9ec0ff';  colDark = '#1c3a6a';
-  } else if (type === 'SUICIDE') {
-    colMain = '#e84418';  colLight = '#ff8c4a';  colDark = '#7a1a04';
-  } else if (type === 'BOSS') {
-    colMain = '#a02020';  colLight = '#e84040';  colDark = '#400000';
-  } else {
-    colMain = '#b8b8b8';  colLight = '#e8e8e8';  colDark = '#4a4a4a';
-  }
-
-  const x = 0, y = 0;
-  const cx = s / 2;
-  const cy = s / 2;
-  const isHoriz = (aimDir === LEFT || aimDir === RIGHT);
-
-  const trackW = Math.max(3, (s / 7) | 0);
-  const seg = Math.max(2, (s / 6) | 0);
-  const trackOffset = phase === 0 ? 0 : 1;
-
-  c2.fillStyle = colDark;
-  if (isHoriz) {
-    c2.fillRect(x, y, s, trackW);
-    c2.fillRect(x, y + s - trackW, s, trackW);
-    c2.fillStyle = colMain;
-    for (let i = trackOffset ? 0 : seg; i < s; i += seg * 2) {
-      c2.fillRect(x + i, y, seg, trackW);
-      c2.fillRect(x + i, y + s - trackW, seg, trackW);
-    }
-  } else {
-    c2.fillRect(x, y, trackW, s);
-    c2.fillRect(x + s - trackW, y, trackW, s);
-    c2.fillStyle = colMain;
-    for (let i = trackOffset ? 0 : seg; i < s; i += seg * 2) {
-      c2.fillRect(x, y + i, trackW, seg);
-      c2.fillRect(x + s - trackW, y + i, trackW, seg);
-    }
-  }
-
-  const bodyPad = trackW + 1;
-  c2.fillStyle = colMain;
-  c2.fillRect(x + bodyPad, y + bodyPad, s - bodyPad * 2, s - bodyPad * 2);
-
-  c2.fillStyle = colLight;
-  if (isHoriz) {
-    c2.fillRect(x + bodyPad, y + bodyPad, s - bodyPad * 2, 1);
-  } else {
-    c2.fillRect(x + bodyPad, y + bodyPad, 1, s - bodyPad * 2);
-  }
-
-  const turretSize = Math.max(6, (s * 0.45) | 0);
-  const tx = (cx - turretSize / 2) | 0;
-  const ty = (cy - turretSize / 2) | 0;
-  c2.fillStyle = colMain;
-  c2.fillRect(tx, ty, turretSize, turretSize);
-  c2.fillStyle = colLight;
-  c2.fillRect(tx, ty, turretSize, 1);
-  c2.fillRect(tx, ty, 1, turretSize);
-  c2.fillStyle = colDark;
-  c2.fillRect(tx, ty + turretSize - 1, turretSize, 1);
-  c2.fillRect(tx + turretSize - 1, ty, 1, turretSize);
-
-  const barrelW = Math.max(2, (s / 8) | 0);
-  const barrelL = Math.max(6, (s * 0.45) | 0);
-  c2.fillStyle = colLight;
-  if (aimDir === UP) {
-    c2.fillRect((cx - barrelW / 2) | 0, y, barrelW, (cy - y) | 0);
-  } else if (aimDir === DOWN) {
-    c2.fillRect((cx - barrelW / 2) | 0, cy | 0, barrelW, (y + s - cy) | 0);
-  } else if (aimDir === LEFT) {
-    c2.fillRect(x, (cy - barrelW / 2) | 0, (cx - x) | 0, barrelW);
-  } else {
-    c2.fillRect(cx | 0, (cy - barrelW / 2) | 0, (x + s - cx) | 0, barrelW);
-  }
-
-  if (type === 'BOSS') {
-    c2.fillStyle = colDark;
-    c2.fillRect((cx - 2) | 0, (cy - 2) | 0, 4, 4);
-  }
-
-  return cv;
-}
-
-
-function drawNESShield(x, y, size) {
-  const phase = (G.frameCount >> 1) & 1;
-  const shieldImg = art('shield');
-  if (shieldImg) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';   // 素材中心是暗色：疊加後暗部等於透明，不會蓋住坦克
-    ctx.globalAlpha = phase ? 0.9 : 0.6;
-    drawRotated(ctx, shieldImg, x + size / 2, y + size / 2, size * 1.7, size * 1.7, G.frameCount * 0.05);
-    ctx.restore();
-    return;
-  }
-  ctx.save();
-  ctx.fillStyle = phase ? '#ffffff' : '#74c0fc';
-  const t = 2;
-  if (phase) {
-    ctx.fillRect(x + size/2 - t/2, y - 2, t, size + 4);
-    ctx.fillRect(x - 2, y + size/2 - t/2, size + 4, t);
-  } else {
-    ctx.fillRect(x, y, t, t);
-    ctx.fillRect(x + size - t, y, t, t);
-    ctx.fillRect(x, y + size - t, t, t);
-    ctx.fillRect(x + size - t, y + size - t, t, t);
-    ctx.fillRect(x + size/2 - t/2, y - 2, t, t);
-    ctx.fillRect(x + size/2 - t/2, y + size, t, t);
-    ctx.fillRect(x - 2, y + size/2 - t/2, t, t);
-    ctx.fillRect(x + size, y + size/2 - t/2, t, t);
-  }
-  ctx.restore();
-}
+const {
+  nextVisualIdx, enemyFaction, isUprightArt, tankArtKey, tankArt, drawNESShield,
+} = makeTankArtRenderer({
+  ctx, getGame: () => G, art, artData: WH40K_ART_DATA, progress, config: CONFIG,
+});
 
 // ==================== 子彈邏輯 ====================
 function updateBullet(b) {
@@ -2309,6 +1940,56 @@ function updateBullet(b) {
   }
 }
 
+function onEnemyKilled(t, { byLaser = false, bullet = null } = {}) {
+  if (!t.alive) return;
+  t.alive = false;
+
+  if (t.elitePrefix === 'EXPLOSIVE') {
+    const ex = t.x + t.size / 2, ey = t.y + t.size / 2;
+    spawnExplosion(ex, ey, 'big');
+    triggerShake(8, 6);
+    if (G.player && G.player.alive) {
+      const pxx = G.player.x + G.player.size / 2, pyy = G.player.y + G.player.size / 2;
+      if ((pxx - ex) ** 2 + (pyy - ey) ** 2 <= (TILE * 2.5) ** 2) {
+        damagePlayerFromHazard(ex, ey, 0.5);
+      }
+    }
+  }
+
+  spawnExplosion(t.x + t.size / 2, t.y + t.size / 2, t.type === 'BOSS' ? 'big' : 'tank');
+  if (t.type === 'BOSS') { triggerShake(15, 6); Sound.bigExplode(); }
+  else Sound.explode();
+
+  if (G.aliveEnemies > 0) G.aliveEnemies--;
+  progress.recordKill(tankArtKey(t));
+  const pts = t.type === 'BOSS' ? 1000 : (t.type === 'SUICIDE' ? 50 : (t.elitePrefix ? 150 : 100));
+  G.score += pts;
+  addScorePopup(t.x, t.y, `+${pts}`);
+  addCombo(true);
+
+  if (t.hasPowerUp && t.powerUpType) {
+    G.powerUps.push({
+      type: t.powerUpType,
+      x: t.x + t.size / 2,
+      y: t.y + t.size / 2,
+      life: 600,
+      maxLife: 600,
+      alive: true,
+    });
+  }
+
+  if (byLaser && G.playerStats.route === 'C') {
+    applyPassiveEffects(t, bullet, 'laser_kill');
+  }
+
+  if (G.playerStats.passives.includes('VAMPIRE')) {
+    G.playerStats.hp = Math.min(G.playerStats.maxHp, G.playerStats.hp + 0.2);
+  }
+
+  updateHUD();
+  checkLevelComplete();
+}
+
 function handleBulletHit(b, t) {
   // t 是被击中的目标
   // b.isPlayer === true  → 玩家子弹击中敌人
@@ -2396,34 +2077,17 @@ function handleBulletHit(b, t) {
   spawnExplosion(b.x, b.y, 'spark');
 
   if (t.hp <= 0) {
-    t.alive = false;
-
-    if (t.elitePrefix === 'EXPLOSIVE') {
-      const ex = t.x + t.size/2, ey = t.y + t.size/2;
-      spawnExplosion(ex, ey, 'big');
-      triggerShake(8, 6);
-      // 只有站在爆風裡的玩家會受傷。舊版直接把 hp 扣 0.5、既沒有距離也沒有護盾／無敵判定，
-      // 於是「末日轟炸／歐米茄射線在畫面另一端清掉一隻爆炸精英」也會讓玩家莫名掉血。
-      if (G.player && G.player.alive) {
-        const pxx = G.player.x + G.player.size/2, pyy = G.player.y + G.player.size/2;
-        if ((pxx - ex) ** 2 + (pyy - ey) ** 2 <= (TILE * 2.5) ** 2) {
-          damagePlayerFromHazard(ex, ey, 0.5);
-        }
-      }
-    }
-
-    spawnExplosion(t.x + t.size/2, t.y + t.size/2, t.type === 'BOSS' ? 'big' : 'tank');
-    if (t.type === 'BOSS') { triggerShake(15, 6); Sound.bigExplode(); }
-    else Sound.explode();
-
     if (!b.isPlayer && t === G.player) {
+      t.alive = false;
+      spawnExplosion(t.x + t.size / 2, t.y + t.size / 2, 'tank');
+      Sound.explode();
       G.playerStats.hp -= 1;
       triggerShake(10, 5);
       Sound.hitPlayer();
       updateHUD();
 
       if (G.playerStats.hp <= 0) {
-        setTimeout(showGameOver, 1000);
+        scheduleTransition(showGameOver, 1000);
       } else {
         G.player.alive = true;
         G.player.flashTimer = CONFIG.GAMEPLAY.PLAYER_RESPAWN_INVUL;
@@ -2433,35 +2097,7 @@ function handleBulletHit(b, t) {
         spawnExplosion(G.player.x, G.player.y, 'spark');
       }
     } else {
-      if (G.aliveEnemies > 0) G.aliveEnemies--;
-      progress.recordKill(tankArtKey(t));
-      const pts = t.type === 'BOSS' ? 1000 : (t.type === 'SUICIDE' ? 50 : (t.elitePrefix ? 150 : 100));
-      G.score += pts;
-      addScorePopup(t.x, t.y, `+${pts}`);
-      addCombo(true);
-
-      if (t.hasPowerUp && t.powerUpType) {
-        G.powerUps.push({
-          type: t.powerUpType,
-          x: t.x + t.size/2,
-          y: t.y + t.size/2,
-          life: 600,
-          maxLife: 600,
-          alive: true
-        });
-      }
-
-      if (b.isPlayer && G.playerStats.route === 'C') {
-        applyPassiveEffects(t, b, 'laser_kill');
-      }
-
-      if (G.playerStats.passives.includes('VAMPIRE')) {
-        G.playerStats.hp = Math.min(G.playerStats.maxHp, G.playerStats.hp + 0.2);
-      }
-
-      updateHUD();
-
-      checkLevelComplete();
+      onEnemyKilled(t, { byLaser: b.isPlayer, bullet: b });
     }
   }
 }
@@ -2673,13 +2309,21 @@ function updateMapEvent() {
         const rx = rnd() * (W - TILE * 4) + TILE * 2;
         const ry = rnd() * (H - TILE * 4) + TILE * 2;
         mapEventState.volcanoTargets.push({ x: rx, y: ry, life: 60 });
-        if (G.player && G.player.alive && Math.hypot(G.player.x - rx, G.player.y - ry) < TILE * 3) {
-          G.playerStats.hp -= 0.3;
-          triggerShake(5, 3);
+        if (G.player && G.player.alive) {
+          const pdx = G.player.x - rx, pdy = G.player.y - ry;
+          if (pdx * pdx + pdy * pdy < (TILE * 3) ** 2) {
+            damagePlayerFromHazard(rx, ry, 0.3);
+            triggerShake(5, 3);
+          }
         }
+        const eRadSq = (TILE * 2) ** 2;
         for (const e of G.enemies) {
-          if (e.alive && Math.hypot(e.x - rx, e.y - ry) < TILE * 2) {
-            e.hp -= 1;
+          if (e.alive) {
+            const edx = e.x - rx, edy = e.y - ry;
+            if (edx * edx + edy * edy < eRadSq) {
+              e.hp -= 1;
+              if (e.hp <= 0) onEnemyKilled(e);
+            }
           }
         }
       }
@@ -2698,7 +2342,7 @@ function updateMapEvent() {
 
     case 'TOXIC':
       if (G.frameCount % 60 === 0 && G.player && G.player.alive) {
-        G.playerStats.hp -= 0.15;
+        damagePlayerFromHazard(G.player.x, G.player.y, 0.15);
       }
       break;
   }
@@ -2831,8 +2475,7 @@ function updateSpecialEnemyAI(e) {
   if (e.type === 'SNIPER') {
     if (G.player && G.player.alive) {
       const dx = G.player.x - e.x, dy = G.player.y - e.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist > TILE * 8) {
+      if (dx * dx + dy * dy > (TILE * 8) ** 2) {
         e.aimDir = Math.abs(dx) > Math.abs(dy)
           ? (dx > 0 ? RIGHT : LEFT)
           : (dy > 0 ? DOWN : UP);
@@ -2858,13 +2501,13 @@ function updateSpecialEnemyAI(e) {
   if (e.type === 'GUARD') {
     if (G.player && G.player.alive) {
       const dx = G.player.x - e.x, dy = G.player.y - e.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist > TILE * 6) {
+      const d2 = dx * dx + dy * dy;
+      if (d2 > (TILE * 6) ** 2) {
         e.aimDir = Math.abs(dx) > Math.abs(dy)
           ? (dx > 0 ? RIGHT : LEFT)
           : (dy > 0 ? DOWN : UP);
         e.move(e.aimDir);
-      } else if (dist < TILE * 3) {
+      } else if (d2 < (TILE * 3) ** 2) {
         e.aimDir = Math.abs(dx) > Math.abs(dy)
           ? (dx < 0 ? RIGHT : LEFT)
           : (dy < 0 ? DOWN : UP);
@@ -2950,6 +2593,14 @@ Tank.prototype.applyRepulsion = function() {
   }
 };
 
+function findActiveDecoy() {
+  for (let i = 0; i < G.summonEntities.length; i++) {
+    const se = G.summonEntities[i];
+    if (se.alive && se.type === 'decoy') return se;
+  }
+  return null;
+}
+
 function updateEnemyAI(e) {
   e.update();
 
@@ -2983,11 +2634,12 @@ function updateEnemyAI(e) {
     updateSpecialEnemyAI(e);
   }
 
-  // 2. AI 方向更新
-  if (G.isVSMode && G.player && G.player.alive) {
+  // 2. AI 方向更新（誘敵裝置啟用時優先吸引敵軍）
+  const target = findActiveDecoy() || (G.player && G.player.alive ? G.player : null);
+  if (G.isVSMode && target) {
     if (G.frameCount % CONFIG.AI.VS_UPDATE_INTERVAL === 0 || e.aiChangeTimer <= 0) {
-      const dx = G.player.x - e.x;
-      const dy = G.player.y - e.y;
+      const dx = target.x - e.x;
+      const dy = target.y - e.y;
       const dist = Math.hypot(dx, dy);
       if (dist <= CONFIG.AI.VISION_RANGE * 1.5) {
         e.aiDir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? RIGHT : LEFT) : (dy > 0 ? DOWN : UP);
@@ -3003,9 +2655,9 @@ function updateEnemyAI(e) {
       const dy = G.basePos.r*TILE - e.y;
       e.aiDir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? RIGHT : LEFT) : (dy > 0 ? DOWN : UP);
     } else {
-      if (rnd() < 0.4 && G.player && G.player.alive) {
-        const dx = G.player.x - e.x;
-        const dy = G.player.y - e.y;
+      if (rnd() < 0.4 && target) {
+        const dx = target.x - e.x;
+        const dy = target.y - e.y;
         e.aiDir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? RIGHT : LEFT) : (dy > 0 ? DOWN : UP);
       } else { e.aiDir = (rnd() * 4) | 0; }
     }
@@ -3296,6 +2948,21 @@ function spawnEnemy() {
 }
 
 // ==================== 關卡與升級 ====================
+let _transitionTimer = null;
+function clearTransitionTimer() {
+  if (_transitionTimer !== null) {
+    clearTimeout(_transitionTimer);
+    _transitionTimer = null;
+  }
+}
+function scheduleTransition(fn, ms) {
+  clearTransitionTimer();
+  _transitionTimer = setTimeout(() => {
+    _transitionTimer = null;
+    fn();
+  }, ms);
+}
+
 function checkLevelComplete() {
   // BOSS 關：王是第 maxEnemies 隻才生，而結算條件是 enemiesSpawned >= maxEnemies-5
   // → 玩家在倒數 5 隻內清光場面就會直接跳關，王從來沒出現過。這裡等王真的出生才允許結算。
@@ -3304,9 +2971,9 @@ function checkLevelComplete() {
     G.state = STATE.LEVEL_COMPLETE;
     G.levelClearedCount++;
     if (G.level % CONFIG.GAMEPLAY.UPGRADE_INTERVAL === 0) {
-      setTimeout(showUpgradeScreen, 1200);
+      scheduleTransition(showUpgradeScreen, 1200);
     } else {
-      setTimeout(() => { G.level++; startLevel(); }, 1200);
+      scheduleTransition(() => { G.level++; startLevel(); }, 1200);
     }
   }
 }
@@ -3324,6 +2991,7 @@ function effectiveSpawnInterval() {
 }
 
 function startLevel() {
+  clearTransitionTimer();
   progress.recordLevel(G.level);
   G.isVSMode = (G.level % CONFIG.GAMEPLAY.VS_MODE_INTERVAL === 0);
 
@@ -3387,6 +3055,7 @@ function startLevel() {
 }
 
 function restartGame() {
+  clearTransitionTimer();
   G.score = 0;
   G.level = 1;
   G.continues = CONFIG.GAMEPLAY.STARTING_CONTINUES;
@@ -3412,6 +3081,7 @@ function restartGame() {
 
 
 function continueGame() {
+  clearTransitionTimer();
   G.continues--;
   G.playerStats.hp = G.playerStats.maxHp;
   document.getElementById('overlay').classList.add('hidden');
@@ -3620,7 +3290,7 @@ const screens = makeScreens({
   doc: document,
   getGame: () => G,
   states: STATE,
-  tables: { shopItems: SHOP_ITEMS },
+  tables: { shopItems: SHOP_ITEMS, weapons: WEAPON_TREE },
   hooks: {
     getShopPrice,
     buyItem,
@@ -3685,11 +3355,13 @@ function update() {
 
       if (!moved) G.player.moving = false;
 
+      const pickupRadSq = (TILE * 1.5) ** 2;
+      const pcx = G.player.x + G.player.size / 2, pcy = G.player.y + G.player.size / 2;
       for (let i = 0; i < G.powerUps.length; i++) {
         const pu = G.powerUps[i];
         if (!pu.alive) continue;
-        if (G.player && G.player.alive &&
-            Math.hypot(pu.x - G.player.x - G.player.size/2, pu.y - G.player.y - G.player.size/2) < TILE * 1.5) {
+        const pdx = pu.x - pcx, pdy = pu.y - pcy;
+        if (G.player && G.player.alive && (pdx * pdx + pdy * pdy) < pickupRadSq) {
           activatePowerUp(pu.type);
           pu.alive = false;
           addScorePopup(G.player.x, G.player.y, POWER_UPS[pu.type].name);
@@ -3698,12 +3370,13 @@ function update() {
 
       if (G.isVSMode) {
         let nearest = null;
-        let minDist = Infinity;
+        let minDistSq = Infinity;
         for (let i = 0; i < G.enemies.length; i++) {
           const e = G.enemies[i];
           if (e.alive) {
-            const d = Math.hypot(e.x - G.player.x, e.y - G.player.y);
-            if (d < minDist) { minDist = d; nearest = e; }
+            const edx = e.x - G.player.x, edy = e.y - G.player.y;
+            const d2 = edx * edx + edy * edy;
+            if (d2 < minDistSq) { minDistSq = d2; nearest = e; }
           }
         }
         if (nearest) {
@@ -3753,7 +3426,7 @@ function update() {
 
     if (G.baseDestroyed && !G.isVSMode) {
       G.state = STATE.GAMEOVER;
-      setTimeout(showGameOver, 1200);
+      scheduleTransition(showGameOver, 1200);
     }
 
     updateEconomy();
@@ -3796,11 +3469,12 @@ function updateSummonEntities() {
         const cx = se.x + TILE/2;
         const cy = se.y + TILE/2;
         let nearest = null;
-        let minDist = 200;
+        let minDistSq = 200 * 200;
         for (const e of G.enemies) {
           if (e.alive) {
-            const d = Math.hypot(e.x - se.x, e.y - se.y);
-            if (d < minDist) { minDist = d; nearest = e; }
+            const edx = e.x - se.x, edy = e.y - se.y;
+            const d2 = edx * edx + edy * edy;
+            if (d2 < minDistSq) { minDistSq = d2; nearest = e; }
           }
         }
         if (nearest) {
@@ -3824,8 +3498,11 @@ function updateSummonEntities() {
 
     // INTERFERER 放的炸彈：到期或玩家靠近就引爆（舊版沒有任何分支，只會倒數後消失）
     if (se.type === 'bomb') {
-      const near = G.player && G.player.alive &&
-        Math.hypot(G.player.x - se.x, G.player.y - se.y) < TILE;
+      let near = false;
+      if (G.player && G.player.alive) {
+        const bdx = G.player.x - se.x, bdy = G.player.y - se.y;
+        near = (bdx * bdx + bdy * bdy) < TILE * TILE;
+      }
       if (se.life <= 0 || near) {
         spawnExplosion(se.x, se.y, 'big');
         if (near) damagePlayerFromHazard(se.x, se.y, se.damage || 2);
@@ -3835,8 +3512,11 @@ function updateSummonEntities() {
 
     // MINELAYER 放的地雷：玩家踩到就爆
     if (se.type === 'mine') {
-      const near = G.player && G.player.alive &&
-        Math.hypot(G.player.x - se.x, G.player.y - se.y) < TILE * 0.9;
+      let near = false;
+      if (G.player && G.player.alive) {
+        const mdx = G.player.x - se.x, mdy = G.player.y - se.y;
+        near = (mdx * mdx + mdy * mdy) < (TILE * 0.9) ** 2;
+      }
       if (near) {
         spawnExplosion(se.x, se.y, 'tank');
         damagePlayerFromHazard(se.x, se.y, se.damage || 2);
@@ -3976,62 +3656,10 @@ function drawDirectorEventName() {
   }
 }
 
-// ==================== 鏡頭與小地圖 ====================
-// 鏡頭：以玩家為中心、放大 CAM_ZOOM 倍，夾在地圖邊界內（地圖邊緣不會露出空白）。
-const _cam = { x: 0, y: 0 };
-function updateCamera() {
-  const vw = W / CAM_ZOOM, vh = H / CAM_ZOOM;
-  const p = G.player;
-  const fx = p ? p.x + p.size / 2 : W / 2, fy = p ? p.y + p.size / 2 : H / 2;
-  _cam.x = Math.max(0, Math.min(W - vw, fx - vw / 2));
-  _cam.y = Math.max(0, Math.min(H - vh, fy - vh / 2));
-}
-
-// 小地圖：地形縮圖每 30 幀才重烘一次（磚會被打掉）；單位每幀畫。
-// 位置從四個角挑一個不蓋住玩家的（玩家靠地圖邊時鏡頭夾邊，玩家會偏離畫面中央）。
-const MINI = 104, MINI_PAD = 6;
-const _miniCanvas = document.createElement('canvas');
-_miniCanvas.width = _miniCanvas.height = MINI * RENDER_SCALE;
-let _miniBakedFrame = -999, _miniCorner = 0;
-function drawMinimap() {
-  const p = G.player;
-  const k = MINI / W;
-  if (G.frameCount - _miniBakedFrame >= 30 || G.frameCount < _miniBakedFrame) {
-    const mc = _miniCanvas.getContext('2d');
-    mc.drawImage(staticCanvas, 0, 0, _miniCanvas.width, _miniCanvas.height);
-    const s = RENDER_SCALE * k;
-    for (const f of G.forestTiles) { mc.fillStyle = '#1f6b2a'; mc.fillRect(f.x * s, f.y * s, TILE * s, TILE * s); }
-    for (const d of G.dynamicTiles) { mc.fillStyle = d.type === WATER ? '#2aa6a0' : '#ffd700'; mc.fillRect(d.x * s, d.y * s, TILE * s, TILE * s); }
-    _miniBakedFrame = G.frameCount;
-  }
-  const corners = [[W - MINI - MINI_PAD, MINI_PAD], [MINI_PAD, MINI_PAD], [W - MINI - MINI_PAD, H - MINI - MINI_PAD], [MINI_PAD, H - MINI - MINI_PAD]];
-  if (p) {
-    const ps = p.size * CAM_ZOOM, psx = (p.x - _cam.x) * CAM_ZOOM, psy = (p.y - _cam.y) * CAM_ZOOM;
-    const covers = ([cx, cy]) => rectsOverlap(cx - 10, cy - 10, MINI + 20, MINI + 20, psx, psy, ps, ps);
-    if (covers(corners[_miniCorner])) {   // 目前的角沒擋到就不換，避免玩家在邊界附近時小地圖來回跳
-      const free = corners.findIndex((c) => !covers(c));
-      if (free >= 0) _miniCorner = free;
-    }
-  }
-  const [mx, my] = corners[_miniCorner];
-  ctx.save();
-  ctx.globalAlpha = 0.85;
-  ctx.fillStyle = '#000';
-  ctx.fillRect(mx - 2, my - 2, MINI + 4, MINI + 4);
-  ctx.drawImage(_miniCanvas, mx, my, MINI, MINI);
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = '#ff3b3b';
-  for (const e of G.enemies) if (e.alive) ctx.fillRect(mx + (e.x + e.size / 2) * k - 2, my + (e.y + e.size / 2) * k - 2, e.type === 'BOSS' ? 6 : 4, e.type === 'BOSS' ? 6 : 4);
-  ctx.fillStyle = '#ffe14d';
-  for (const pu of G.powerUps) if (pu.alive) ctx.fillRect(mx + pu.x * k - 1.5, my + pu.y * k - 1.5, 3, 3);
-  if (p && p.alive) { ctx.fillStyle = '#4dff6a'; ctx.fillRect(mx + (p.x + p.size / 2) * k - 2.5, my + (p.y + p.size / 2) * k - 2.5, 5, 5); }
-  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(mx + _cam.x * k, my + _cam.y * k, (W / CAM_ZOOM) * k, (H / CAM_ZOOM) * k);
-  ctx.strokeStyle = '#8a6a2a';
-  ctx.strokeRect(mx - 1.5, my - 1.5, MINI + 3, MINI + 3);
-  ctx.restore();
-}
+// ==================== 鏡頭與小地圖（實作在 src/render/camera.js）====================
+const { cam: _cam, updateCamera, drawMinimap } = makeCameraAndMinimap({
+  ctx, staticCanvas, doc: document, W, H, TILE, CAM_ZOOM, RENDER_SCALE, WATER, getGame: () => G,
+});
 
 // 暫停時畫面是完全靜止的（frameCount 不再前進 → 水波相位、履帶相位、發光呼吸都凍結），
 // 所以同一幀只需要畫一次：暫停中的 rAF 不再每幀重畫整個戰場（手機上暫停很久時的耗電來源）。
