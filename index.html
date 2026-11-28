@@ -6,8 +6,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>坦克大戰 v2 - 優化版</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap">
 <style>
-  @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; }
   body {
@@ -22,16 +24,16 @@
   body::before {
     content: ''; position: fixed; inset: 0;
     background-image: linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px);
-    background-size: 4px 4px; pointer-events: none; z-index: 100;
+    background-size: 4px 4px; pointer-events: none; z-index: 0;
   }
   body::after {
     content: ''; position: fixed; inset: 0;
-    background: radial-gradient(ellipse at center, transparent 40%, rgba(0,0,0,0.7) 100%); pointer-events: none; z-index: 101;
+    background: radial-gradient(ellipse at center, transparent 40%, rgba(0,0,0,0.7) 100%); pointer-events: none; z-index: 0;
   }
 
   #hud, #powerStatus, #gameContainer, #controls, #perfMonitor { position: relative; z-index: 2; }
   #gameContainer {
-    position: relative; border-radius: 6px;
+    position: relative; border-radius: 6px; contain: layout style paint;
     box-shadow: 0 0 0 1px rgba(255,215,0,0.08), 0 0 30px rgba(255,170,0,0.1), 0 0 60px rgba(0,0,0,0.85);
   }
   
@@ -39,7 +41,7 @@
     /* 桌機窄視窗（<530px）時原本固定 520px 會超出並被 overflow:hidden 裁掉且無法捲動 */
     display: block; width: min(520px, 100vw); border: 3px solid #3a3a45;
     border-top: none; background-color: #000; image-rendering: pixelated; box-sizing: border-box;
-    border-radius: 0 0 6px 6px;
+    border-radius: 0 0 6px 6px; will-change: transform;
   }
   
   #hud {
@@ -504,7 +506,8 @@ applyCanvasScale(forestCanvas, forestCtx, W, H, BAKE_SCALE);
 // WH40K 素材（src/render/wh40k-art.js）：解完之前 art() 回 null，各處退回原本的程序化 NES 畫法。
 // 解完後改用平滑縮放（素材是手繪風，最近鄰縮小會鋸齒），並重烘靜態地圖（磚／鋼／樹／地面）。
 const art = makeArt({ data: WH40K_ART_DATA, doc: document, onReady: () => {
-  for (const c of [ctx, staticCtx, forestCtx]) { c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high'; }
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'low';
+  for (const c of [staticCtx, forestCtx]) { c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high'; }
   if (G.map && G.map.length === ROWS) cacheStaticMap();
 } });
 
@@ -1486,6 +1489,7 @@ function cacheStaticMap() {
     }
   }
   _staticNightBaked = isNightLayerActive();
+  markMinimapDirty();
 }
 
 function refreshStaticBackgroundIfNeeded() {
@@ -1496,6 +1500,7 @@ function refreshStaticBackgroundIfNeeded() {
 function breakTile(c, r) { 
   G.map[r][c] = EMPTY; 
   paintBackground(staticCtx, c*TILE, r*TILE, TILE, TILE);   // 不能 clearRect：staticCanvas 現在是不透明的背景層
+  markMinimapDirty();
 }
 
 // ==================== 共用工具 ====================
@@ -1723,7 +1728,7 @@ class Tank {
       this._spr = spr; this._sprDir = this.aimDir; this._sprPhase = phase; this._sprSize = s;
     }
     const artImg = tankArt(this);
-    if (artImg) drawRotated(ctx, artImg, x + s / 2, y + s / 2, s * 1.2, s * 1.2, isUprightArt(this) ? 0 : this.aimDir * Math.PI / 2);
+    if (artImg) drawRotated(ctx, artImg, this.x + s / 2, this.y + s / 2, s * 1.2, s * 1.2, isUprightArt(this) ? 0 : this.aimDir * Math.PI / 2);
     else ctx.drawImage(this._spr, x, y);
 
     // 帶道具的敵人發光：glowTimer 原本只被寫入、沒有任何讀取端 → 玩家看不出哪隻會掉寶
@@ -2112,12 +2117,14 @@ const tileArt = makeTileRenderer({ TILE, renderScale: BAKE_SCALE, doc: document,
 const { drawBrickNES, drawSteelNES, drawForestNES, drawWaterDirect, drawEagleDirect, eagleSprite, eagleCache } = tileArt;
 
 // 粒子／生成特效／分數彈出／子彈的繪製：實作在 src/render/effects.js（依賴注入）
+const _vp = { x: 0, y: 0, w: W / CAM_ZOOM, h: H / CAM_ZOOM };
 const effectRenderer = makeEffectRenderer({
   ctx, particlesPool, bulletsPool,
   getGame: () => G,
   smokeColor: SMOKE_COLOR,
   dirs: { UP, DOWN, LEFT },
   art,
+  getViewport: () => (G.state === STATE.PLAYING || G.state === STATE.PAUSED || G.state === STATE.GAMEOVER) ? _vp : null,
 });
 const { drawParticles, drawNESSpawnEffect, drawScorePopups, renderBullets } = effectRenderer;
 
@@ -3541,8 +3548,11 @@ function updateSummonEntities() {
 }
 
 function drawSummonEntities() {
+  const minX = _vp.x - TILE * 2, maxX = _vp.x + _vp.w + TILE * 2;
+  const minY = _vp.y - TILE * 2, maxY = _vp.y + _vp.h + TILE * 2;
   for (const se of G.summonEntities) {
     if (!se.alive) continue;
+    if (se.x < minX || se.x > maxX || se.y < minY || se.y > maxY) continue;
 
     if (se.type === 'turret') {
       const tImg = art('turret');
@@ -3582,8 +3592,11 @@ function drawSummonEntities() {
 }
 
 function drawPowerUps() {
+  const minX = _vp.x - TILE * 2, maxX = _vp.x + _vp.w + TILE * 2;
+  const minY = _vp.y - TILE * 2, maxY = _vp.y + _vp.h + TILE * 2;
   for (const pu of G.powerUps) {
     if (!pu.alive) continue;
+    if (pu.x < minX || pu.x > maxX || pu.y < minY || pu.y > maxY) continue;
     const info = POWER_UPS[pu.type];
     const alpha = pu.life / pu.maxLife;
     const blink = (G.frameCount % 30 < 15) ? 1 : 0.5;
@@ -3657,7 +3670,7 @@ function drawDirectorEventName() {
 }
 
 // ==================== 鏡頭與小地圖（實作在 src/render/camera.js）====================
-const { cam: _cam, updateCamera, drawMinimap } = makeCameraAndMinimap({
+const { cam: _cam, updateCamera, drawMinimap, markMinimapDirty } = makeCameraAndMinimap({
   ctx, staticCanvas, doc: document, W, H, TILE, CAM_ZOOM, RENDER_SCALE, WATER, getGame: () => G,
 });
 
@@ -3687,16 +3700,25 @@ function render() {
   }
   if (isGameplay) {
     updateCamera();
+    _vp.x = _cam.x; _vp.y = _cam.y;
     ctx.scale(CAM_ZOOM, CAM_ZOOM);
     ctx.translate(-_cam.x, -_cam.y);
   }
 
+  const vx1 = _vp.x - TILE * 2, vx2 = _vp.x + _vp.w + TILE * 2;
+  const vy1 = _vp.y - TILE * 2, vy2 = _vp.y + _vp.h + TILE * 2;
+
   if (isGameplay) {
-    ctx.drawImage(staticCanvas, 0, 0, W, H);
+    ctx.drawImage(
+      staticCanvas,
+      _cam.x * BAKE_SCALE, _cam.y * BAKE_SCALE, _vp.w * BAKE_SCALE, _vp.h * BAKE_SCALE,
+      _cam.x, _cam.y, _vp.w, _vp.h
+    );
     const phase = ((G.frameCount >> 4) & 1);
     const tiles = G.dynamicTiles;
     for (let i = 0; i < tiles.length; i++) {
       const dt = tiles[i];
+      if (dt.x < vx1 || dt.x > vx2 || dt.y < vy1 || dt.y > vy2) continue;
       if (dt.type === WATER) drawWaterDirect(ctx, dt.x, dt.y, phase);
       else if (dt.type === BASE) drawEagleDirect(ctx, dt.x, dt.y, false);
       else if (dt.type === BASE_DEAD) drawEagleDirect(ctx, dt.x, dt.y, true);
@@ -3707,12 +3729,17 @@ function render() {
 
   for (let i = 0; i < G.spawnEffects.length; i++) {
     const sp = G.spawnEffects[i];
+    if (isGameplay && (sp.x < vx1 || sp.x > vx2 || sp.y < vy1 || sp.y > vy2)) continue;
     drawNESSpawnEffect(sp.x, sp.y, sp.size, sp.life, sp.maxLife);
   }
 
   drawSummonEntities();
   drawPowerUps();
-  for (let i = 0; i < G.enemies.length; i++) G.enemies[i].draw();
+  for (let i = 0; i < G.enemies.length; i++) {
+    const en = G.enemies[i];
+    if (isGameplay && (en.x < vx1 || en.x > vx2 || en.y < vy1 || en.y > vy2)) continue;
+    en.draw();
+  }
   // 暫停時也要畫玩家：舊版只在 PLAYING 畫，於是「按 P 暫停」會讓自己的坦克當場消失
   // （每一幀都會重畫整片戰場，所以那一格不會被保留下來）。GAMEOVER 不畫（死亡後 alive=false，
   // 但接關畫面不該留下上一條命的坦克）。
@@ -3731,6 +3758,7 @@ function render() {
     const pad = 1, span = TILE + pad * 2;
     for (let i = 0; i < ft.length; i++) {
       const f = ft[i];
+      if (f.x < vx1 || f.x > vx2 || f.y < vy1 || f.y > vy2) continue;
       ctx.drawImage(forestCanvas,
         (f.x - pad) * BAKE_SCALE, (f.y - pad) * BAKE_SCALE, span * BAKE_SCALE, span * BAKE_SCALE,
         f.x - pad, f.y - pad, span, span);
@@ -3771,7 +3799,11 @@ function gameLoop(now) {
   if (!_lastFrameTime) _lastFrameTime = now;
   let dt = now - _lastFrameTime;
   _lastFrameTime = now;
-  if (dt > 250) dt = TICK_MS;
+  if (dt > 100) dt = TICK_MS;
+  if (_speedMult === 1) {
+    if (Math.abs(dt - TICK_MS) < 1.2) dt = TICK_MS;
+    else if (Math.abs(dt - TICK_MS * 0.5) < 0.8) dt = TICK_MS * 0.5;
+  }
   _accumMs += dt * _speedMult;
 
   Perf.beginFrame();

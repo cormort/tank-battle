@@ -6,8 +6,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>坦克大戰 v2 - 優化版</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap">
 <style>
-  @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; }
   body {
@@ -22,16 +24,16 @@
   body::before {
     content: ''; position: fixed; inset: 0;
     background-image: linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px);
-    background-size: 4px 4px; pointer-events: none; z-index: 100;
+    background-size: 4px 4px; pointer-events: none; z-index: 0;
   }
   body::after {
     content: ''; position: fixed; inset: 0;
-    background: radial-gradient(ellipse at center, transparent 40%, rgba(0,0,0,0.7) 100%); pointer-events: none; z-index: 101;
+    background: radial-gradient(ellipse at center, transparent 40%, rgba(0,0,0,0.7) 100%); pointer-events: none; z-index: 0;
   }
 
   #hud, #powerStatus, #gameContainer, #controls, #perfMonitor { position: relative; z-index: 2; }
   #gameContainer {
-    position: relative; border-radius: 6px;
+    position: relative; border-radius: 6px; contain: layout style paint;
     box-shadow: 0 0 0 1px rgba(255,215,0,0.08), 0 0 30px rgba(255,170,0,0.1), 0 0 60px rgba(0,0,0,0.85);
   }
   
@@ -39,7 +41,7 @@
     /* 桌機窄視窗（<530px）時原本固定 520px 會超出並被 overflow:hidden 裁掉且無法捲動 */
     display: block; width: min(520px, 100vw); border: 3px solid #3a3a45;
     border-top: none; background-color: #000; image-rendering: pixelated; box-sizing: border-box;
-    border-radius: 0 0 6px 6px;
+    border-radius: 0 0 6px 6px; will-change: transform;
   }
   
   #hud {
@@ -2172,14 +2174,18 @@ function makeCodexScreen({ doc, progress, entries, skins, achievements, artData 
  */
 
 
-function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, smokeColor = '#505050', dirs = { UP: 0, DOWN: 2, LEFT: 3 }, art = () => null }) {
+function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, smokeColor = '#505050', dirs = { UP: 0, DOWN: 2, LEFT: 3 }, art = () => null, getViewport = null }) {
   // WH40K 素材版：火花／煙霧改成貼圖（alpha 隨壽命淡出）。素材未載入時走下面的原始畫法。
   function drawParticlesArt(sparkImg, smokeImg) {
     const arr = particlesPool.active;
+    const vp = getViewport ? getViewport() : null;
+    const minX = vp ? vp.x - 32 : -Infinity, maxX = vp ? vp.x + vp.w + 32 : Infinity;
+    const minY = vp ? vp.y - 32 : -Infinity, maxY = vp ? vp.y + vp.h + 32 : Infinity;
     ctx.save();
     for (let i = 0; i < arr.length; i++) {
       const p = arr[i];
       if (!p.alive || p.type !== 'smoke') continue;
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const sz = p.size * 1.6;
       ctx.globalAlpha = Math.max(0, p.life / p.maxLife) * 0.6;
       ctx.drawImage(smokeImg, p.x - sz / 2, p.y - sz / 2, sz, sz);
@@ -2188,6 +2194,7 @@ function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, smokeCol
     for (let i = 0; i < arr.length; i++) {
       const p = arr[i];
       if (!p.alive || p.type !== 'spark') continue;
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const t = p.life / p.maxLife;
       const sz = p.size * (p.color === '#5cd8ff' ? 2 : 3) * (0.6 + t * 0.6);
       ctx.globalAlpha = Math.min(1, t * 1.4);
@@ -2200,6 +2207,9 @@ function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, smokeCol
     const sparkImg = art('spark'), smokeImg = art('smoke');
     if (sparkImg && smokeImg) { drawParticlesArt(sparkImg, smokeImg); return; }
     const arr = particlesPool.active;
+    const vp = getViewport ? getViewport() : null;
+    const minX = vp ? vp.x - 32 : -Infinity, maxX = vp ? vp.x + vp.w + 32 : Infinity;
+    const minY = vp ? vp.y - 32 : -Infinity, maxY = vp ? vp.y + vp.h + 32 : Infinity;
     ctx.save();
     // 顏色只在「真的變了」的時候才指派：指派 fillStyle 要解析字串（實測 800 顆火花
     // 每顆都指派一次 ≈ 0.32 ms／幀，改成記住上一個顏色 ≈ 0.22 ms）。
@@ -2208,6 +2218,7 @@ function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, smokeCol
     for (let i = 0; i < arr.length; i++) {
       const p = arr[i];
       if (!p.alive || p.type !== 'spark') continue;
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const t = p.life / p.maxLife;
       const fill = p.color === '#5cd8ff'
         ? (t > 0.5 ? '#ffffff' : '#74c0fc')
@@ -2220,6 +2231,7 @@ function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, smokeCol
     for (let i = 0; i < arr.length; i++) {
       const p = arr[i];
       if (!p.alive || p.type !== 'smoke') continue;
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const a = Math.max(0, p.life / p.maxLife);
       if (lastFill !== smokeFill) { ctx.fillStyle = smokeFill; lastFill = smokeFill; }
       ctx.globalAlpha = a * 0.5;
@@ -2286,11 +2298,15 @@ function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, smokeCol
     const bullets = bulletsPool.active;
     if (bullets.length === 0) return;
 
+    const vp = getViewport ? getViewport() : null;
+    const minX = vp ? vp.x - 32 : -Infinity, maxX = vp ? vp.x + vp.w + 32 : Infinity;
+    const minY = vp ? vp.y - 32 : -Infinity, maxY = vp ? vp.y + vp.h + 32 : Infinity;
     const shellImg = art('shell'), pImg = art('bullet_player'), eImg = art('bullet_enemy');
     ctx.save();
     for (let i = 0; i < bullets.length; i++) {
       const b = bullets[i];
       if (!b.alive) continue;
+      if (b.x < minX || b.x > maxX || b.y < minY || b.y > maxY) continue;
       const cx = (b.x + b.size / 2) | 0;
       const cy = (b.y + b.size / 2) | 0;
       // OMEGA 光束：一排靜止的段（每 15px 一顆、壽命 15 tick）。逐顆貼子彈圖會變成一串彈殼，
@@ -2355,37 +2371,59 @@ function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, smokeCol
  * @param {{els:object, getGame:Function, fx:object, tables:{weapons:object, activeSkills:Array}, config:object}} deps
  */
 function makeHud({ els, getGame, fx, tables, config }) {
-  function update() {
-    els.score.textContent = getGame().score;
-    els.lives.textContent = '♥'.repeat(Math.max(0, Math.ceil(getGame().playerStats.hp)));
-    els.enemies.textContent = getGame().maxEnemies - getGame().enemiesSpawned + getGame().aliveEnemies;
+  let lastScore = null, lastLives = null, lastEnemies = null;
+  let lastLevel = null, lastLevelClass = null, lastPowerHTML = null;
 
-    if (getGame().isVSMode) {
-      els.level.textContent = 'SURVIVAL';
-      els.level.className = 'value level vs-alert';
-    } else {
-      els.level.textContent = getGame().level + (getGame().level % config.GAMEPLAY.BOSS_LEVEL_INTERVAL === 0 ? '(BOSS)' : '');
-      els.level.className = 'value level';
+  function update() {
+    const game = getGame();
+    if (els.score.textContent !== String(game.score) && lastScore !== game.score) {
+      els.score.textContent = game.score;
+    }
+    lastScore = game.score;
+
+    const livesStr = '♥'.repeat(Math.max(0, Math.ceil(game.playerStats.hp)));
+    if (lastLives !== livesStr) {
+      els.lives.textContent = livesStr;
+      lastLives = livesStr;
+    }
+
+    const enemiesLeft = game.maxEnemies - game.enemiesSpawned + game.aliveEnemies;
+    if (lastEnemies !== enemiesLeft) {
+      els.enemies.textContent = enemiesLeft;
+      lastEnemies = enemiesLeft;
+    }
+
+    const levelStr = game.isVSMode
+      ? 'SURVIVAL'
+      : game.level + (game.level % config.GAMEPLAY.BOSS_LEVEL_INTERVAL === 0 ? '(BOSS)' : '');
+    const levelClass = game.isVSMode ? 'value level vs-alert' : 'value level';
+    if (lastLevel !== levelStr) {
+      els.level.textContent = levelStr;
+      lastLevel = levelStr;
+    }
+    if (lastLevelClass !== levelClass) {
+      els.level.className = levelClass;
+      lastLevelClass = levelClass;
     }
 
     const chips = [];
-    const weapon = getGame().playerStats.weapon || 'NORMAL';
+    const weapon = game.playerStats.weapon || 'NORMAL';
     if (weapon !== 'NORMAL') {
       const wp = tables.weapons[weapon];
       chips.push(`<span class="power-chip" style="border-color:${wp ? wp.color : '#5cd8ff'}">${weapon}</span>`);
     }
-    if (getGame().playerStats.pierce) chips.push(`<span class="power-chip">PIERCE</span>`);
-    if (getGame().playerStats.speedMult > 1) chips.push(`<span class="power-chip">SPEED+</span>`);
-    if (getGame().playerStats.shopFireRateBonus > 0) chips.push(`<span class="power-chip">RAPID+</span>`);
-    if (getGame().playerStats.passives.length > 0) {
-      chips.push(`<span class="power-chip" style="background:#330033;border-color:#ff00ff">P${getGame().playerStats.passives.length}</span>`);
+    if (game.playerStats.pierce) chips.push(`<span class="power-chip">PIERCE</span>`);
+    if (game.playerStats.speedMult > 1) chips.push(`<span class="power-chip">SPEED+</span>`);
+    if (game.playerStats.shopFireRateBonus > 0) chips.push(`<span class="power-chip">RAPID+</span>`);
+    if (game.playerStats.passives.length > 0) {
+      chips.push(`<span class="power-chip" style="background:#330033;border-color:#ff00ff">P${game.playerStats.passives.length}</span>`);
     }
-    if (getGame().playerStats.activeSkill) {
-      const skillDef = tables.activeSkills.find((s) => s.id === getGame().playerStats.activeSkill);
+    if (game.playerStats.activeSkill) {
+      const skillDef = tables.activeSkills.find((s) => s.id === game.playerStats.activeSkill);
       const maxCd = (skillDef && skillDef.cooldown) || 30;
       const cdPct = Math.floor((fx.left('skill') / maxCd) * 100);
       const keyLabel = skillDef && skillDef.key ? skillDef.key.replace('Key', '') : 'Q';
-      chips.push(`<span class="power-chip" style="background:#003300;border-color:#00ff00">[${keyLabel}]${getGame().playerStats.activeSkill}${cdPct > 0 ? '(' + cdPct + ')' : ''}</span>`);
+      chips.push(`<span class="power-chip" style="background:#003300;border-color:#00ff00">[${keyLabel}]${game.playerStats.activeSkill}${cdPct > 0 ? '(' + cdPct + ')' : ''}</span>`);
     }
     if (fx.has('boost')) {
       chips.push(`<span class="power-chip" style="background:#ff0000;border-color:#ff6600">OVERCLOCK</span>`);
@@ -2398,8 +2436,12 @@ function makeHud({ els, getGame, fx, tables, config }) {
       const sec = Math.ceil(fx.left('freeze') / 60);
       chips.push(`<span class="power-chip" style="background:#004;border-color:#00ffff">⏱️${sec}s</span>`);
     }
-    chips.push(`<span class="power-chip" style="background:#300;border-color:#f88">❤️${getGame().continues}</span>`);
-    els.power.innerHTML = chips.join('');
+    chips.push(`<span class="power-chip" style="background:#300;border-color:#f88">❤️${game.continues}</span>`);
+    const powerHTML = chips.join('');
+    if (lastPowerHTML !== powerHTML) {
+      els.power.innerHTML = powerHTML;
+      lastPowerHTML = powerHTML;
+    }
   }
 
   return { update };
@@ -3007,8 +3049,12 @@ function makeCameraAndMinimap({ ctx, staticCanvas, doc, W, H, TILE, CAM_ZOOM, RE
   const miniCanvas = doc.createElement('canvas');
   miniCanvas.width = miniCanvas.height = MINI * RENDER_SCALE;
   const miniCtx = miniCanvas.getContext('2d');
-  let miniBakedFrame = -999;
+  let miniDirty = true;
   let miniCorner = 0;
+
+  function markMinimapDirty() {
+    miniDirty = true;
+  }
 
   function updateCamera() {
     const game = getGame();
@@ -3025,7 +3071,7 @@ function makeCameraAndMinimap({ ctx, staticCanvas, doc, W, H, TILE, CAM_ZOOM, RE
     const game = getGame();
     const p = game.player;
     const k = MINI / W;
-    if (game.frameCount - miniBakedFrame >= 30 || game.frameCount < miniBakedFrame) {
+    if (miniDirty) {
       miniCtx.drawImage(staticCanvas, 0, 0, miniCanvas.width, miniCanvas.height);
       const s = RENDER_SCALE * k;
       for (const f of game.forestTiles) {
@@ -3036,7 +3082,7 @@ function makeCameraAndMinimap({ ctx, staticCanvas, doc, W, H, TILE, CAM_ZOOM, RE
         miniCtx.fillStyle = d.type === WATER ? '#2aa6a0' : '#ffd700';
         miniCtx.fillRect(d.x * s, d.y * s, TILE * s, TILE * s);
       }
-      miniBakedFrame = game.frameCount;
+      miniDirty = false;
     }
 
     if (p) {
@@ -3081,7 +3127,7 @@ function makeCameraAndMinimap({ ctx, staticCanvas, doc, W, H, TILE, CAM_ZOOM, RE
     ctx.restore();
   }
 
-  return { cam, updateCamera, drawMinimap };
+  return { cam, updateCamera, drawMinimap, markMinimapDirty };
 }
 // 資料層（src/data/）是唯一來源：常數與內容表都在那裡，這裡只 import 取用。
 // 改成 type="module" 之後，頂層宣告不再是全域變數 —— 驗證工具需要的內部符號
@@ -3199,7 +3245,8 @@ applyCanvasScale(forestCanvas, forestCtx, W, H, BAKE_SCALE);
 // WH40K 素材（src/render/wh40k-art.js）：解完之前 art() 回 null，各處退回原本的程序化 NES 畫法。
 // 解完後改用平滑縮放（素材是手繪風，最近鄰縮小會鋸齒），並重烘靜態地圖（磚／鋼／樹／地面）。
 const art = makeArt({ data: WH40K_ART_DATA, doc: document, onReady: () => {
-  for (const c of [ctx, staticCtx, forestCtx]) { c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high'; }
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'low';
+  for (const c of [staticCtx, forestCtx]) { c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high'; }
   if (G.map && G.map.length === ROWS) cacheStaticMap();
 } });
 
@@ -4181,6 +4228,7 @@ function cacheStaticMap() {
     }
   }
   _staticNightBaked = isNightLayerActive();
+  markMinimapDirty();
 }
 
 function refreshStaticBackgroundIfNeeded() {
@@ -4191,6 +4239,7 @@ function refreshStaticBackgroundIfNeeded() {
 function breakTile(c, r) { 
   G.map[r][c] = EMPTY; 
   paintBackground(staticCtx, c*TILE, r*TILE, TILE, TILE);   // 不能 clearRect：staticCanvas 現在是不透明的背景層
+  markMinimapDirty();
 }
 
 // ==================== 共用工具 ====================
@@ -4418,7 +4467,7 @@ class Tank {
       this._spr = spr; this._sprDir = this.aimDir; this._sprPhase = phase; this._sprSize = s;
     }
     const artImg = tankArt(this);
-    if (artImg) drawRotated(ctx, artImg, x + s / 2, y + s / 2, s * 1.2, s * 1.2, isUprightArt(this) ? 0 : this.aimDir * Math.PI / 2);
+    if (artImg) drawRotated(ctx, artImg, this.x + s / 2, this.y + s / 2, s * 1.2, s * 1.2, isUprightArt(this) ? 0 : this.aimDir * Math.PI / 2);
     else ctx.drawImage(this._spr, x, y);
 
     // 帶道具的敵人發光：glowTimer 原本只被寫入、沒有任何讀取端 → 玩家看不出哪隻會掉寶
@@ -4807,12 +4856,14 @@ const tileArt = makeTileRenderer({ TILE, renderScale: BAKE_SCALE, doc: document,
 const { drawBrickNES, drawSteelNES, drawForestNES, drawWaterDirect, drawEagleDirect, eagleSprite, eagleCache } = tileArt;
 
 // 粒子／生成特效／分數彈出／子彈的繪製：實作在 src/render/effects.js（依賴注入）
+const _vp = { x: 0, y: 0, w: W / CAM_ZOOM, h: H / CAM_ZOOM };
 const effectRenderer = makeEffectRenderer({
   ctx, particlesPool, bulletsPool,
   getGame: () => G,
   smokeColor: SMOKE_COLOR,
   dirs: { UP, DOWN, LEFT },
   art,
+  getViewport: () => (G.state === STATE.PLAYING || G.state === STATE.PAUSED || G.state === STATE.GAMEOVER) ? _vp : null,
 });
 const { drawParticles, drawNESSpawnEffect, drawScorePopups, renderBullets } = effectRenderer;
 
@@ -6236,8 +6287,11 @@ function updateSummonEntities() {
 }
 
 function drawSummonEntities() {
+  const minX = _vp.x - TILE * 2, maxX = _vp.x + _vp.w + TILE * 2;
+  const minY = _vp.y - TILE * 2, maxY = _vp.y + _vp.h + TILE * 2;
   for (const se of G.summonEntities) {
     if (!se.alive) continue;
+    if (se.x < minX || se.x > maxX || se.y < minY || se.y > maxY) continue;
 
     if (se.type === 'turret') {
       const tImg = art('turret');
@@ -6277,8 +6331,11 @@ function drawSummonEntities() {
 }
 
 function drawPowerUps() {
+  const minX = _vp.x - TILE * 2, maxX = _vp.x + _vp.w + TILE * 2;
+  const minY = _vp.y - TILE * 2, maxY = _vp.y + _vp.h + TILE * 2;
   for (const pu of G.powerUps) {
     if (!pu.alive) continue;
+    if (pu.x < minX || pu.x > maxX || pu.y < minY || pu.y > maxY) continue;
     const info = POWER_UPS[pu.type];
     const alpha = pu.life / pu.maxLife;
     const blink = (G.frameCount % 30 < 15) ? 1 : 0.5;
@@ -6352,7 +6409,7 @@ function drawDirectorEventName() {
 }
 
 // ==================== 鏡頭與小地圖（實作在 src/render/camera.js）====================
-const { cam: _cam, updateCamera, drawMinimap } = makeCameraAndMinimap({
+const { cam: _cam, updateCamera, drawMinimap, markMinimapDirty } = makeCameraAndMinimap({
   ctx, staticCanvas, doc: document, W, H, TILE, CAM_ZOOM, RENDER_SCALE, WATER, getGame: () => G,
 });
 
@@ -6382,16 +6439,25 @@ function render() {
   }
   if (isGameplay) {
     updateCamera();
+    _vp.x = _cam.x; _vp.y = _cam.y;
     ctx.scale(CAM_ZOOM, CAM_ZOOM);
     ctx.translate(-_cam.x, -_cam.y);
   }
 
+  const vx1 = _vp.x - TILE * 2, vx2 = _vp.x + _vp.w + TILE * 2;
+  const vy1 = _vp.y - TILE * 2, vy2 = _vp.y + _vp.h + TILE * 2;
+
   if (isGameplay) {
-    ctx.drawImage(staticCanvas, 0, 0, W, H);
+    ctx.drawImage(
+      staticCanvas,
+      _cam.x * BAKE_SCALE, _cam.y * BAKE_SCALE, _vp.w * BAKE_SCALE, _vp.h * BAKE_SCALE,
+      _cam.x, _cam.y, _vp.w, _vp.h
+    );
     const phase = ((G.frameCount >> 4) & 1);
     const tiles = G.dynamicTiles;
     for (let i = 0; i < tiles.length; i++) {
       const dt = tiles[i];
+      if (dt.x < vx1 || dt.x > vx2 || dt.y < vy1 || dt.y > vy2) continue;
       if (dt.type === WATER) drawWaterDirect(ctx, dt.x, dt.y, phase);
       else if (dt.type === BASE) drawEagleDirect(ctx, dt.x, dt.y, false);
       else if (dt.type === BASE_DEAD) drawEagleDirect(ctx, dt.x, dt.y, true);
@@ -6402,12 +6468,17 @@ function render() {
 
   for (let i = 0; i < G.spawnEffects.length; i++) {
     const sp = G.spawnEffects[i];
+    if (isGameplay && (sp.x < vx1 || sp.x > vx2 || sp.y < vy1 || sp.y > vy2)) continue;
     drawNESSpawnEffect(sp.x, sp.y, sp.size, sp.life, sp.maxLife);
   }
 
   drawSummonEntities();
   drawPowerUps();
-  for (let i = 0; i < G.enemies.length; i++) G.enemies[i].draw();
+  for (let i = 0; i < G.enemies.length; i++) {
+    const en = G.enemies[i];
+    if (isGameplay && (en.x < vx1 || en.x > vx2 || en.y < vy1 || en.y > vy2)) continue;
+    en.draw();
+  }
   // 暫停時也要畫玩家：舊版只在 PLAYING 畫，於是「按 P 暫停」會讓自己的坦克當場消失
   // （每一幀都會重畫整片戰場，所以那一格不會被保留下來）。GAMEOVER 不畫（死亡後 alive=false，
   // 但接關畫面不該留下上一條命的坦克）。
@@ -6426,6 +6497,7 @@ function render() {
     const pad = 1, span = TILE + pad * 2;
     for (let i = 0; i < ft.length; i++) {
       const f = ft[i];
+      if (f.x < vx1 || f.x > vx2 || f.y < vy1 || f.y > vy2) continue;
       ctx.drawImage(forestCanvas,
         (f.x - pad) * BAKE_SCALE, (f.y - pad) * BAKE_SCALE, span * BAKE_SCALE, span * BAKE_SCALE,
         f.x - pad, f.y - pad, span, span);
@@ -6466,7 +6538,11 @@ function gameLoop(now) {
   if (!_lastFrameTime) _lastFrameTime = now;
   let dt = now - _lastFrameTime;
   _lastFrameTime = now;
-  if (dt > 250) dt = TICK_MS;
+  if (dt > 100) dt = TICK_MS;
+  if (_speedMult === 1) {
+    if (Math.abs(dt - TICK_MS) < 1.2) dt = TICK_MS;
+    else if (Math.abs(dt - TICK_MS * 0.5) < 0.8) dt = TICK_MS * 0.5;
+  }
   _accumMs += dt * _speedMult;
 
   Perf.beginFrame();

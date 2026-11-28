@@ -16,8 +16,12 @@ export function makeCameraAndMinimap({ ctx, staticCanvas, doc, W, H, TILE, CAM_Z
   const miniCanvas = doc.createElement('canvas');
   miniCanvas.width = miniCanvas.height = MINI * RENDER_SCALE;
   const miniCtx = miniCanvas.getContext('2d');
-  let miniBakedFrame = -999;
+  let miniDirty = true;
   let miniCorner = 0;
+
+  function markMinimapDirty() {
+    miniDirty = true;
+  }
 
   function updateCamera() {
     const game = getGame();
@@ -34,7 +38,7 @@ export function makeCameraAndMinimap({ ctx, staticCanvas, doc, W, H, TILE, CAM_Z
     const game = getGame();
     const p = game.player;
     const k = MINI / W;
-    if (game.frameCount - miniBakedFrame >= 30 || game.frameCount < miniBakedFrame) {
+    if (miniDirty) {
       miniCtx.drawImage(staticCanvas, 0, 0, miniCanvas.width, miniCanvas.height);
       const s = RENDER_SCALE * k;
       for (const f of game.forestTiles) {
@@ -45,7 +49,7 @@ export function makeCameraAndMinimap({ ctx, staticCanvas, doc, W, H, TILE, CAM_Z
         miniCtx.fillStyle = d.type === WATER ? '#2aa6a0' : '#ffd700';
         miniCtx.fillRect(d.x * s, d.y * s, TILE * s, TILE * s);
       }
-      miniBakedFrame = game.frameCount;
+      miniDirty = false;
     }
 
     if (p) {
@@ -90,5 +94,5 @@ export function makeCameraAndMinimap({ ctx, staticCanvas, doc, W, H, TILE, CAM_Z
     ctx.restore();
   }
 
-  return { cam, updateCamera, drawMinimap };
+  return { cam, updateCamera, drawMinimap, markMinimapDirty };
 }

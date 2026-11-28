@@ -10,14 +10,18 @@
  */
 import { drawRotated } from './wh40k-art.js';
 
-export function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, smokeColor = '#505050', dirs = { UP: 0, DOWN: 2, LEFT: 3 }, art = () => null }) {
+export function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, smokeColor = '#505050', dirs = { UP: 0, DOWN: 2, LEFT: 3 }, art = () => null, getViewport = null }) {
   // WH40K 素材版：火花／煙霧改成貼圖（alpha 隨壽命淡出）。素材未載入時走下面的原始畫法。
   function drawParticlesArt(sparkImg, smokeImg) {
     const arr = particlesPool.active;
+    const vp = getViewport ? getViewport() : null;
+    const minX = vp ? vp.x - 32 : -Infinity, maxX = vp ? vp.x + vp.w + 32 : Infinity;
+    const minY = vp ? vp.y - 32 : -Infinity, maxY = vp ? vp.y + vp.h + 32 : Infinity;
     ctx.save();
     for (let i = 0; i < arr.length; i++) {
       const p = arr[i];
       if (!p.alive || p.type !== 'smoke') continue;
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const sz = p.size * 1.6;
       ctx.globalAlpha = Math.max(0, p.life / p.maxLife) * 0.6;
       ctx.drawImage(smokeImg, p.x - sz / 2, p.y - sz / 2, sz, sz);
@@ -26,6 +30,7 @@ export function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, s
     for (let i = 0; i < arr.length; i++) {
       const p = arr[i];
       if (!p.alive || p.type !== 'spark') continue;
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const t = p.life / p.maxLife;
       const sz = p.size * (p.color === '#5cd8ff' ? 2 : 3) * (0.6 + t * 0.6);
       ctx.globalAlpha = Math.min(1, t * 1.4);
@@ -38,6 +43,9 @@ export function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, s
     const sparkImg = art('spark'), smokeImg = art('smoke');
     if (sparkImg && smokeImg) { drawParticlesArt(sparkImg, smokeImg); return; }
     const arr = particlesPool.active;
+    const vp = getViewport ? getViewport() : null;
+    const minX = vp ? vp.x - 32 : -Infinity, maxX = vp ? vp.x + vp.w + 32 : Infinity;
+    const minY = vp ? vp.y - 32 : -Infinity, maxY = vp ? vp.y + vp.h + 32 : Infinity;
     ctx.save();
     // 顏色只在「真的變了」的時候才指派：指派 fillStyle 要解析字串（實測 800 顆火花
     // 每顆都指派一次 ≈ 0.32 ms／幀，改成記住上一個顏色 ≈ 0.22 ms）。
@@ -46,6 +54,7 @@ export function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, s
     for (let i = 0; i < arr.length; i++) {
       const p = arr[i];
       if (!p.alive || p.type !== 'spark') continue;
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const t = p.life / p.maxLife;
       const fill = p.color === '#5cd8ff'
         ? (t > 0.5 ? '#ffffff' : '#74c0fc')
@@ -58,6 +67,7 @@ export function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, s
     for (let i = 0; i < arr.length; i++) {
       const p = arr[i];
       if (!p.alive || p.type !== 'smoke') continue;
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const a = Math.max(0, p.life / p.maxLife);
       if (lastFill !== smokeFill) { ctx.fillStyle = smokeFill; lastFill = smokeFill; }
       ctx.globalAlpha = a * 0.5;
@@ -124,11 +134,15 @@ export function makeEffectRenderer({ ctx, particlesPool, bulletsPool, getGame, s
     const bullets = bulletsPool.active;
     if (bullets.length === 0) return;
 
+    const vp = getViewport ? getViewport() : null;
+    const minX = vp ? vp.x - 32 : -Infinity, maxX = vp ? vp.x + vp.w + 32 : Infinity;
+    const minY = vp ? vp.y - 32 : -Infinity, maxY = vp ? vp.y + vp.h + 32 : Infinity;
     const shellImg = art('shell'), pImg = art('bullet_player'), eImg = art('bullet_enemy');
     ctx.save();
     for (let i = 0; i < bullets.length; i++) {
       const b = bullets[i];
       if (!b.alive) continue;
+      if (b.x < minX || b.x > maxX || b.y < minY || b.y > maxY) continue;
       const cx = (b.x + b.size / 2) | 0;
       const cy = (b.y + b.size / 2) | 0;
       // OMEGA 光束：一排靜止的段（每 15px 一顆、壽命 15 tick）。逐顆貼子彈圖會變成一串彈殼，
