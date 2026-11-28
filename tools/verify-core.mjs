@@ -300,6 +300,25 @@ console.log('\n=== A. 音效與 BGM（src/platform/audio.js）===');
     `曲目=${track ? 'LEVEL' : 'null'}｜排程器=${scheduled}｜關閉後=${music._track}`);
   music.stop();
   ok('A7 stop 會清掉計時器與曲目', music._timer === null && music._track === null);
+
+  const trackNames = ['MENU', 'LEVEL', 'BOSS', 'VICTORY', 'GAMEOVER'];
+  const shapesOk = trackNames.every((name) => {
+    const tr = music.TRACKS[name];
+    return tr && tr.bpm > 0 && Array.isArray(tr.lead) && tr.lead.length === 64 &&
+      tr.arp.length === 64 && tr.bass.length === 64 && tr.drums.length === 64;
+  });
+  const oscBefore = sound.ctx.created.osc;
+  const srcBefore = sound.ctx.created.src;
+  music.enabled = true;
+  for (const name of trackNames) {
+    music.play(name);
+    sound.ctx.currentTime += 0.35;
+    music._schedule();
+    music.stop();
+  }
+  ok('A8 5 首 4 聲部曲目皆為 64 步完整編曲且可排程發聲',
+    shapesOk && sound.ctx.created.osc > oscBefore && sound.ctx.created.src > srcBefore,
+    `osc+${sound.ctx.created.osc - oscBefore}, noise+${sound.ctx.created.src - srcBefore}`);
 }
 
 console.log('\n=== L. 生命週期（src/platform/lifecycle.js）===');
